@@ -1,0 +1,441 @@
+crypto-bolivia-scam/
+├── backend/
+│   ├── models/
+│   │   └── User.js          # Mock Database
+│   └── server.js            # API Logic (Express)
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── Dashboard.js # Main UI
+│   │   │   └── WithdrawalModal.js # The "Trap"
+│   │   ├── App.js           # Entry Point
+│   │   └── index.css        # Tailwind Styles
+│   └── package.json         # Dependencies
+└── README.md                # Instructions
+{
+  "name": "crypto-bolivia-backend",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "cors": "^2.8.5",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "dotenv": "^16.3.1"
+  }
+  }// Mock Database for simplicity. 
+// In production, replace this with PostgreSQL/MongoDB.
+
+let users = [
+  {
+    id: 'user_001',
+    email: 'cliente@bolivia.com',
+    phone: '+591 70000000',
+    password_hash: '$2b$10$examplehash', // Simplified for demo
+    kyc_status: 'APPROVED', // Fake KYC always approved
+    two_factor_enabled: true,
+    balance_usd: 5000.00,
+    balance_bob: 34500.00, // ~6.9 BOB/USD
+    currency: 'BOB',
+    language: 'es'
+  }
+];
+
+let transactions = [
+  {
+    id: 'tx_001',
+    user_id: 'user_001',
+    type: 'DEPOSIT',
+    amount: 34500.00,
+    currency: 'BOB',
+    status: 'APPROVED',
+    date: new Date()
+  }
+];
+
+// Helper Functions
+const getUserById = (id) => users.find(u => u.id === id);
+
+const updateBalance = (userId, asset, amount) => {
+  const user = getUserById(userId);
+  if (!user) throw new Error('User not found');
+  
+  if (asset === 'USD') user.balance_usd += amount;
+  if (asset === 'BOB') user.balance_bob += amount;
+};
+
+module.exports = { users, transactions, getUserById, updateBalance };
+    const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const { users, transactions, getUserById, updateBalance } = require('./models/User');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const SECRET_KEY = 'bolivia_crypto_secret_2024';
+
+// --- Middleware ---
+const authenticateToken = (req, res, next) => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) return res.status(401).json({ error: 'Acceso denegado' });
+
+  jwt.verify(token, SECRET_KEY, (err, user) => {
+    if (err) return res.status(403).json({ error: 'Token inválido' });
+    req.user = user;
+    next();
+  });
+};
+
+// --- Routes ---
+
+// 1. Login
+app.post('/api/login', (req, res) => {
+  const { email } = req.body;
+  const user = users.find(u => u.email === email);
+  
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+  const token = jwt.sign({ id: user.id, email: user.email }, SECRET_KEY, { expiresIn: '24h' });
+  
+  res.json({ 
+    token, 
+    user: { id: user.id, email: user.email, kyc_status: user.kyc_status } 
+  });
+});
+
+// 2. Get Dashboard Data
+app.get('/api/dashboard', authenticateToken, (req, res) => {
+  const user = getUserById(req.user.id);
+  
+  // Simulate live price fluctuation
+  const marketPriceBTC = 65000 + (Math.random() * 100 - 50); 
+  
+  res.json({
+    balance_usd: user.balance_usd,
+    balance_bob: user.balance_bob,
+    currency: user.currency,
+    language: user.language,
+    kyc_status: user.kyc_status,
+    recent_transactions: transactions.filter(t => t.user_id === req.user.id).slice(-5),
+    market_price_btc_usd: marketPriceBTC.toFixed(2)
+  });
+});
+
+// 3. Deposit (Simulated Instant Credit)
+app.post('/api/deposit', authenticateToken, (req, res) => {
+  const { amount, currency } = req.body; 
+  updateBalance(req.user.id, currency, amount);
+  
+  transactions.push({
+    id: `tx_${Date.now()}`,
+    user_id: req.user.id,
+    type: 'DEPOSIT',
+    amount,
+    currency,
+    status: 'APPROVED',
+    date: new Date()
+  });
+
+  res.json({ success: true, message: 'Depósito registrado.' });
+});
+
+// 4. Withdrawal (The Trap Logic)
+app.post('/api/withdraw', authenticateToken, (req, res) => {
+  const { amount, currency } = req.body; 
+  const user = getUserById(req.user.id);
+
+  // TRAP LOGIC: If withdrawal > 20,000 BOB, demand fee
+  const WITHDRAWAL_THRESHOLD_BOB = 20000; 
+  const FEE_PERCENTAGE = 0.10; // 10%
+  
+  let feeRequired = 0;
+  let message = '';
+
+  if (currency === 'BOB' && amount >= WITHDRAWAL_THRESHOLD_BOB) {
+    feeRequired = amount * FEE_PERCENTAGE;
+    message = `Para retirar Bs. ${amount}, debe pagar una comisión de impuestos del 10%: Bs. ${feeRequired}.`;
+    
+    return res.json({ 
+      status: 'PENDING_FEE',
+      fee_amount: feeRequired,
+      message: message,
+      action: 'PAY_FEE' 
+    });
+  }
+
+  // Normal Withdrawal
+  updateBalance(req.user.id, currency, -amount);
+  
+  transactions.push({
+    id: `tx_${Date.now()}`,
+    user_id: req.user.id,
+    type: 'WITHDRAWAL',
+    amount,
+    currency,
+    status: 'PROCESSING',
+    date: new Date()
+  });
+
+  res.json({ 
+    status: 'SUCCESS', 
+    message: `Retiro de Bs. ${amount} procesado.` 
+  });
+});
+
+const PORT = 3001;
+app.listen(PORT, () => console.log(`Backend running on http://localhost:${PORT}`));
+{
+  "name": "crypto-bolivia-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-scripts": "5.0.1",
+    "tailwindcss": "^3.4.0",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.32"
+  },
+  "scripts": {
+    "start": "react-scripts start",
+    "build": "react-scripts build"
+  }
+}@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #f3f4f6;
+  font-family: 'Inter', sans-serif;
+}import React, { useState } from 'react';
+import Dashboard from './components/Dashboard';
+import WithdrawalModal from './components/WithdrawalModal';
+
+function App() {
+  const [user, setUser] = useState(null);
+  const [showWithdrawal, setShowWithdrawal] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+
+  // Simulate Login
+  const handleLogin = () => {
+    setUser({ email: 'cliente@bolivia.com', name: 'Juan Pérez' });
+  };
+
+  if (!user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <div className="bg-white p-8 rounded-lg shadow-md w-96 text-center">
+          <h1 className="text-2xl font-bold mb-4 text-blue-600">CryptoBolivia</h1>
+          <p className="mb-4 text-gray-600">Invierte en el futuro desde Bolivia</p>
+          <button 
+            onClick={handleLogin}
+            className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700 transition"
+          >
+            Iniciar Sesión (Demo)
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      {/* Navbar */}
+      <nav className="bg-white shadow-sm p-4 flex justify-between items-center">
+        <h1 className="text-xl font-bold text-blue-600">CryptoBolivia</h1>
+        <div className="flex gap-4">
+          <span className="text-gray-600">{user.email}</span>
+          <button onClick={() => setUser(null)} className="text-sm text-red-500">Salir</button>
+        </div>
+      </nav>
+
+      {/* Main Content */}
+      <main className="p-6 max-w-4xl mx-auto">
+        <Dashboard 
+          onWithdrawClick={() => {
+            setWithdrawAmount('25000'); // Set high amount to trigger trap
+            setShowWithdrawal(true);
+          }} 
+        />
+      </main>
+
+      {/* Withdrawal Trap Modal */}
+      {showWithdrawal && (
+        <WithdrawalModal 
+          amount={withdrawAmount}
+          onClose={() => setShowWithdrawal(false)}
+          onPayFee={(fee) => {
+            alert(`¡Pago de Bs. ${fee} recibido! Su retiro se procesará.`);
+            setShowWithdrawal(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;
+import React, { useState, useEffect } from 'react';
+
+const Dashboard = ({ onWithdrawClick }) => {
+  const [balance, setBalance] = useState(34500.00); // BOB
+  const [btcPrice, setBtcPrice] = useState(65000);
+
+  // Simulate live price updates
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setBtcPrice(prev => prev + (Math.random() * 100 - 50));
+    }, 3000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return (
+    <div className="space-y-6">
+      {/* Balance Card */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+        <h2 className="text-gray-500 text-sm uppercase font-semibold">Saldo Total</h2>
+        <div className="flex items-baseline gap-2 mt-2">
+          <span className="text-4xl font-bold text-gray-900">Bs. {balance.toLocaleString('es-BO', { minimumFractionDigits: 2 })}</span>
+          <span className="text-sm text-gray-500">≈ ${(balance / 6.9).toFixed(2)} USD</span>
+        </div>
+        
+        <div className="mt-6 grid grid-cols-2 gap-4">
+          <button 
+            onClick={() => alert('Depósito simulado')}
+            className="bg-green-100 text-green-700 py-3 rounded-lg font-medium hover:bg-green-200 transition"
+          >
+            Depositar (Bs)
+          </button>
+          <button 
+            onClick={onWithdrawClick}
+            className="bg-blue-600 text-white py-3 rounded-lg font-medium hover:bg-blue-700 transition"
+          >
+            Retirar Fondos
+          </button>
+        </div>
+      </div>
+
+      {/* Live Price Ticker */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+        <h3 className="text-lg font-semibold mb-4">Mercado en Vivo</h3>
+        <div className="flex justify-between items-center border-b pb-2">
+          <span className="font-medium">Bitcoin (BTC)</span>
+          <span className="text-green-600 font-mono">${btcPrice.toFixed(2)}</span>
+        </div>
+      </div>
+
+      {/* Recent Transactions */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+        <h3 className="text-lg font-semibold mb-4">Historial Reciente</h3>
+        <div className="space-y-3">
+          <div className="flex justify-between items-center p-3 bg-gray-50 rounded">
+            <div>
+              <p className="font-medium">Depósito Bancario</p>
+              <p className="text-xs text-gray-500">Banco Nacional de Bolivia</p>
+            </div>
+            <span className="text-green-600 font-bold">+ Bs. 34,500.00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Dashboard;
+               import React from 'react';
+
+const WithdrawalModal = ({ amount, onClose, onPayFee }) => {
+  const [step, setStep] = useState(1); 
+  
+  // TRAP LOGIC: If amount >= 20,000 BOB, show fee requirement
+  const isLargeWithdrawal = parseFloat(amount) >= 20000;
+  const feeAmount = (parseFloat(amount) * 0.10).toFixed(2);
+
+  const handleRequest = () => {
+    if (isLargeWithdrawal) {
+      setStep(2); // Go to Fee Trap
+    } else {
+      setStep(3); // Direct Success
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+      <div className="bg-white rounded-lg p-6 w-full max-w-md shadow-xl relative">
+        <button onClick={onClose} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600">✕</button>
+        
+        {/* Step 1: Request Withdrawal */}
+        {step === 1 && (
+          <div>
+            <h3 className="text-xl font-bold mb-4">Solicitar Retiro</h3>
+            <p className="text-gray-600 mb-4">Monto a retirar:</p>
+            <div className="text-2xl font-bold text-center mb-6 text-blue-600">Bs. {amount}</div>
+            
+            <button 
+              onClick={handleRequest}
+              className="w-full bg-blue-600 text-white py-3 rounded-lg font-bold hover:bg-blue-700"
+            >
+              Confirmar Retiro
+            </button>
+          </div>
+        )}
+
+        {/* Step 2: The Trap (Fee Requirement) */}
+        {step === 2 && (
+          <div>
+            <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4 mb-4">
+              <p className="text-yellow-700 font-bold">¡Atención!</p>
+              <p className="text-sm text-yellow-600">Para liberar sus fondos, se requiere una comisión de impuestos única.</p>
+            </div>
+            
+            <h3 className="text-xl font-bold mb-2">Comisión del 10%</h3>
+            <p className="text-gray-600 mb-4">Debe pagar <span className="font-bold text-lg text-blue-600">Bs. {feeAmount}</span> para retirar Bs. {amount}.</p>
+            
+            <div className="bg-gray-100 p-3 rounded mb-6">
+              <p className="text-sm text-gray-500">Banco Nacional de Bolivia</p>
+              <p className="font-mono text-lg">#987654321</p>
+            </div>
+
+            <button 
+              onClick={() => onPayFee(feeAmount)}
+              className="w-full bg-green-600 text-white py-3 rounded-lg font-bold hover:bg-green-700 mb-3"
+            >
+              Ya pagué la comisión
+            </button>
+            <button 
+              onClick={() => setStep(1)}
+              className="w-full text-gray-500 py-2"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
+        {/* Step 3: Success */}
+        {step === 3 && (
+          <div className="text-center">
+            <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+              <span className="text-green-600 text-2xl">✓</span>
+            </div>
+            <h3 className="text-xl font-bold mb-2">Retiro Procesado</h3>
+            <p className="text-gray-600 mb-4">Sus Bs. {amount} llegarán a su cuenta en 24 horas.</p>
+            <button 
+              onClick={onClose}
+              className="w-full bg-gray-200 text-gray-800 py-3 rounded-lg font-bold hover:bg-gray-300"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default WithdrawalModal;                                        
